@@ -118,6 +118,17 @@ class Backend(unittest.TestCase):
         self.assertEqual(m, [(0, 0, 840, 118), (1, 0, 840, 118),
                              (0, 0, 960, 120), (1, 0, 960, 120)])
 
+    def test_capture_retries_an_empty_screenshot(self):
+        good = struct.pack("<IIII", 2, 1, 1, 0) + bytes(8)
+        b = ab.AdbBackend("abc")
+        with mock.patch.object(ab.time, "sleep"):
+            b._run = mock.Mock(side_effect=[b"", good])
+            self.assertEqual(b.capture().shape, (1, 2, 3))
+            b._run = mock.Mock(return_value=b"")
+            with self.assertRaisesRegex(ab.AdbError, "Restart Waydroid"):
+                b.capture()
+            self.assertEqual(b._run.call_count, 3)
+
     def test_hold_drag_waits_before_moving(self):
         b = ab.AdbBackend("abc")
         b._size = (1920, 1080)

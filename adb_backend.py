@@ -185,7 +185,15 @@ class AdbBackend:
         return self._size
 
     def capture(self, region=None):
-        frame = decode_screencap(self._run("exec-out", "screencap"))
+        for tries_left in (2, 1, 0):
+            raw = self._run("exec-out", "screencap")
+            if len(raw) >= 12:
+                break
+            if not tries_left:
+                raise AdbError("Android can't take screenshots any more. "
+                               "Restart Waydroid or the emulator.")
+            time.sleep(0.5)
+        frame = decode_screencap(raw)
         height, width = frame.shape[:2]
         self._size = (width, height)
         if region is None:
