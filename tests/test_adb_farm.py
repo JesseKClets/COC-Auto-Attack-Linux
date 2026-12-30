@@ -166,10 +166,13 @@ class Farm(unittest.TestCase):
         return taps[0]
 
     def test_ends_at_damage(self):
-        self.assertLess(self.battle(60, 1), 5)
+        for _ in range(4):
+            self.assertLess(self.battle(af.END_DAMAGE + af.END_SPREAD, 1), 5)
+        with mock.patch.object(af.random, "randint", side_effect=lambda a, b: b):
+            self.assertGreaterEqual(self.battle(52, 1), 40)   # picked 53
 
     def test_ends_after_time(self):
-        for damage in (59, None):
+        for damage in (49, None):
             self.assertTrue(40 <= self.battle(damage, 1) <= 47)
 
     def test_waits_for_next_before_attacking(self):

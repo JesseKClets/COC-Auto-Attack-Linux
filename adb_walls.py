@@ -88,29 +88,49 @@ def price(frame, resource):
     return int(value) if value else None
 
 
-def _tap(device, point, wait=0.8):
+def _tap(device, point, wait=0.5):
     device.tap(point[0] + random.randint(-12, 12), point[1] + random.randint(-8, 8))
-    time.sleep(wait + random.uniform(0, 0.4))
+    time.sleep(wait + random.uniform(0, 0.15))
+
+
+def _wait_for(device, check, tries=8):
+    """Look until check(frame) gives something, for up to 4 seconds or so."""
+    for _ in range(tries):
+        found = check(device.capture())
+        if found:
+            return found
+        time.sleep(0.1)
+    return None
+
+
+def _wall_rows(device):
+    return _find(device.capture(), "wall_row", LIST)
 
 
 def _open_walls(device):
-    """Open the upgrade list and select the cheapest wall in it."""
-    _tap(device, BUILD, 1.3)
-    for _ in range(4):                   # the list remembers its position
-        device.swipe((1650, 330), (1650, 900), 0.25)
-    time.sleep(0.8)
+    """Select the cheapest wall in the upgrade list, opening it if needed."""
+    if adb_farm.classify(device.capture())[0] == "battle":
+        _tap(device, BUILD, 0.8)
+    rows = _wall_rows(device)            # the list remembers its position
+    if not rows:
+        for _ in range(3):
+            device.swipe((1650, 300), (1650, 920), 0.12)
+        time.sleep(0.5)
+        rows = _wall_rows(device)
     for _ in range(14):
-        rows = _find(device.capture(), "wall_row", LIST)
         if rows:
-            # Dearer walls come first; make sure the last row is in view.
-            device.swipe((1650, 700), (1650, 500), 0.8)
-            time.sleep(0.8)
-            rows = _find(device.capture(), "wall_row", LIST) or rows
-            _tap(device, (rows[-1][0] + 110, min(rows[-1][1] + 20, 940)), 1.6)
-            return True
-        device.swipe((1650, 880), (1650, 500), 0.8)
-        time.sleep(0.8)
-    return False
+            break
+        device.swipe((1650, 880), (1650, 400), 0.35)
+        time.sleep(0.45)
+        rows = _wall_rows(device)
+    if not rows:
+        return False
+    if rows[-1][1] > 780:                # a cheaper wall may be just below
+        device.swipe((1650, 700), (1650, 500), 0.35)
+        time.sleep(0.45)
+        rows = _wall_rows(device) or rows
+    _tap(device, (rows[-1][0] + 110, min(rows[-1][1] + 20, 940)), 0.7)
+    return True
 
 
 def _buy(device, resource, budget):
@@ -118,7 +138,7 @@ def _buy(device, resource, budget):
     if not _open_walls(device):
         print("  no walls in the upgrade list")
         return 0
-    one = price(device.capture(), resource)
+    one = _wait_for(device, lambda f: price(f, resource))
     if not one or one < 1000:
         print("  could not read the wall price")
         return 0
@@ -126,34 +146,40 @@ def _buy(device, resource, budget):
     if count < 1:
         return 0
     _tap(device, UPGRADE_MORE)
-    for _ in range((count - 1) // 10):
-        _tap(device, ADD_TEN)
+    # Add them all blind, then read the total once and correct it if needed.
+    tens, ones = divmod(count - 1, 10)
+    for point in [ADD_TEN] * tens + [ADD_ONE] * ones:
+        _tap(device, point, 0.12)
+    time.sleep(0.4)
     total = None
     for _ in range(25):
         before, total = total, price(device.capture(), resource)
         if total is None or total == count * one or total == before:
             break                        # unchanged: no more walls to add
-        _tap(device, ADD_ONE if total < count * one else REMOVE_ONE, 0.5)
+        _tap(device, ADD_ONE if total < count * one else REMOVE_ONE, 0.45)
     if not total or total > budget or total % one:
         print("  the total price is not right, not buying")
         return 0
 
-    _tap(device, BUTTON[resource], 1.2)
-    if not _find(device.capture(), "wall_confirm"):
+    _tap(device, BUTTON[resource], 0.4)
+    if not _wait_for(device, lambda f: _find(f, "wall_confirm"), 5):
         print("  the game did not ask to upgrade walls, not buying")
         return 0
-    _tap(device, CONFIRM, 1.5)
+    _tap(device, CONFIRM, 0.8)
     print(f"  upgraded {total // one} walls for {total:,} {resource}")
     return total
 
 
 def _back_to_village(device):
-    for _ in range(4):
+    for _ in range(8):
         frame = device.capture()
-        name, _ = adb_farm.classify(frame)
+        name, center = adb_farm.classify(frame)
         if name == "battle":
             return frame
-        _tap(device, CANCEL if name == "okay" else CLOSE, 1.3)
+        if name in ("claim", "continue", "continue_chest", "dismiss"):
+            _tap(device, center, 1.3)    # a reward popped up
+            continue
+        _tap(device, CANCEL if name == "okay" else CLOSE, 0.8)
     raise AdbError("Could not get back to the village after upgrading walls.")
 
 
@@ -163,6 +189,7 @@ def spend_full_storages(device, reserve=None):
     frame = device.capture()
     if adb_farm.classify(frame)[0] != "battle":
         return True                      # not in the village, try next time
+    used = False
     for resource in ("gold", "elixir"):
         if not is_full(frame, resource):
             continue
@@ -173,5 +200,7 @@ def spend_full_storages(device, reserve=None):
         budget = (loot_reader.read_village(frame)[resource] or 0) - reserve
         if budget > 0:
             _buy(device, resource, budget)
-            frame = _back_to_village(device)
+            used = True                  # the list stays open for the next one
+    if used:
+        frame = _back_to_village(device)
     return not (is_full(frame, "gold") and is_full(frame, "elixir"))

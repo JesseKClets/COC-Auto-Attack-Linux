@@ -129,6 +129,34 @@ class Backend(unittest.TestCase):
                 b.capture()
             self.assertEqual(b._run.call_count, 3)
 
+    def test_touch_connection_is_reused_until_it_breaks(self):
+        b = ab.AdbBackend("abc")
+        b._size = (1920, 1080)
+        opened, closed = [], []
+
+        @contextmanager
+        def open_fingers():
+            sock = mock.Mock()
+            opened.append(sock)
+            try:
+                yield sock
+            finally:
+                closed.append(sock)
+        b._open_fingers = open_fingers
+        with mock.patch.object(ab.time, "sleep"):
+            b.hold_touch()
+            b.hold_touch()
+            b.quick_taps([(1, 2)])
+            b.pinch_zoom_out(times=1)
+            self.assertEqual((len(opened), len(closed)), (1, 0))
+            opened[0].sendall.side_effect = OSError("gone")
+            with self.assertRaises(ab.AdbError):
+                b.quick_taps([(1, 2)])
+            self.assertEqual(len(closed), 1)
+            b.quick_taps([(1, 2)])               # opens a new one by itself
+            self.assertEqual((len(opened), len(closed)), (2, 2))
+            b.release_touch()                    # nothing held, no error
+
     def test_hold_drag_waits_before_moving(self):
         b = ab.AdbBackend("abc")
         b._size = (1920, 1080)

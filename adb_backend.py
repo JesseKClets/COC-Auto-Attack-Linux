@@ -68,6 +68,7 @@ class AdbBackend:
     def __init__(self, serial=None):
         self.serial = serial
         self._connected = False
+        self._held = None        # open touch connection, see hold_touch()
         self._size = None
         self._last_check = 0.0
 
@@ -279,8 +280,32 @@ class AdbBackend:
                 self._tap_all(sock, then, size)
             time.sleep(0.1)              # let the last events arrive
 
+    def hold_touch(self):
+        """Keep one touch connection open; opening it takes about a second."""
+        if self._held is None:
+            cm = self._open_fingers()
+            self._held = (cm, cm.__enter__())
+
+    def release_touch(self):
+        held, self._held = self._held, None
+        if held:
+            held[0].__exit__(None, None, None)
+
     @contextmanager
     def _fingers(self):
+        """The held touch connection, or a new one just for this."""
+        if self._held is None:
+            with self._open_fingers() as sock:
+                yield sock
+            return
+        try:
+            yield self._held[1]
+        except OSError as e:
+            self.release_touch()
+            raise AdbError(f"Multi-touch failed: {e}") from None
+
+    @contextmanager
+    def _open_fingers(self):
         """Control connection to scrcpy's server, for multi-touch."""
         if not self._connected:
             self.connect()

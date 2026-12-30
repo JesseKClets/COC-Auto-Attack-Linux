@@ -46,17 +46,18 @@ JITTER = 18
 TAP_DELAY = (0.03, 0.20)
 DRAG_CHANCE = 0.5        # otherwise fast taps on both sides
 HOLD_TIME = (0.6, 0.8)   # until troops start dropping
-DRAG_TIME = (1.9, 2.2)   # once around the base
+DRAG_TIME = (1.5, 1.8)   # once around the base
 MAX_PASSES = 5
 CARD_SATURATION = 80
-ABILITY_GAP = (0.1, 0.8)
+ABILITY_GAP = (0.1, 0.5)
 SPELL_CARD = (830, 960)
 SPELL_COUNT = 11
 BASE_CENTER = (905, 470)
 BASE_REACH = (430, 270)  # spells stay in this diamond around the center
 
 MIN_LOOT = 500_000       # gold + elixir; 0 attacks every base
-END_DAMAGE = 60          # end the battle at this damage in percent ...
+END_DAMAGE = 50           # end the battle here...
+END_SPREAD = 3            # ...or up to this much later, picked per attack
 END_AFTER = (40.0, 45.0) # ... or this many seconds after deploying
 
 MAX_SKIPS = 15           # then attack anyway, since every skip costs gold
@@ -65,7 +66,7 @@ HOME_SETTLE = 6.0
 
 BATTLE_TIMEOUT = 260     # 30s scouting + 3 min battle + slack
 STUCK_TIMEOUT = 90       # same unknown screen, e.g. matchmaking clouds
-MAX_REPEAT_TAPS = 12
+MAX_REPEAT_TAPS = 20
 
 _templates = {}
 
@@ -203,70 +204,63 @@ def spell_points(count=SPELL_COUNT):
     return pts
 
 
-def scout_loot(device):
-    """Gold + elixir of this base, or None. Needs two equal readings."""
+def scout_loot(device, frames=None):
+    """Gold + elixir of this base, or None. Needs two equal readings.
+
+    The screenshots are added to `frames`, so deploy() can use the last one.
+    """
     previous = None
     for _ in range(5):
-        loot = loot_reader.read_loot(device.capture())
+        frame = device.capture()
+        if frames is not None:
+            frames.append(frame)
+        loot = loot_reader.read_loot(frame)
         if loot["gold"] is not None and loot["elixir"] is not None:
             if loot == previous:
                 print(f"  loot: gold={loot['gold']:,} elixir={loot['elixir']:,} "
                       f"dark={loot['dark_elixir'] or 0:,}")
                 return loot["gold"] + loot["elixir"]
             previous = loot
-        time.sleep(0.3)
+        time.sleep(0.1)
     print("  ! could not read the loot, attacking anyway")
     return None
 
 
-def deploy(device):
-    print("Zooming out...")
+def zoom_out(device):
     try:
-        device.pinch_zoom_out(times=2)
+        device.pinch_zoom_out(times=1)
     except AdbError as e:
         print(f"  ! zoom failed, deploy points may be off: {e}")
-    time.sleep(0.5)
 
-    print("Spamming troops around the base...")
+
+def deploy(device, frame=None):
+    """Send everything in one go, then check for what is left."""
+    if frame is None:
+        frame = device.capture()
+    heroes = [c for c in HERO_CARDS if card_active(frame, c)]
+    finish = finish_taps(heroes, card_active(frame, SPELL_CARD))
+    fast = [(*TROOP_CARD, random.uniform(0.08, 0.15))] + side_points()
     try:
-        device.tap(*TROOP_CARD)
-        time.sleep(random.uniform(0.1, 0.3))
         if random.random() < DRAG_CHANCE:
-            print("  hold and drag")
+            print(f"Deploying: hold and drag, {len(heroes)} heroes, spells")
+            device.tap(*TROOP_CARD)
+            time.sleep(random.uniform(0.05, 0.15))
             device.hold_drag(drag_path(), random.uniform(*HOLD_TIME),
-                             random.uniform(*DRAG_TIME), leftover_taps())
+                             random.uniform(*DRAG_TIME), leftover_taps() + finish)
         else:
-            print("  fast taps on both sides")
-            device.quick_taps(side_points())
+            print(f"Deploying: fast taps, {len(heroes)} heroes, spells")
+            device.quick_taps(fast + finish)
     except AdbError as e:
         print(f"  ! deploying failed, trying again: {e}")
+        device.quick_taps(fast + finish)
 
     for n in range(1, MAX_PASSES + 1):
         if not card_active(device.capture(), TROOP_CARD):
             break
         print(f"  troops left, tapping (pass {n})")
-        try:
-            if n == 1:                   # the drag may have moved the map
-                device.pinch_zoom_out(times=1)
-            device.tap(*TROOP_CARD)
-            device.quick_taps(side_points())
-            continue
-        except AdbError as e:
-            print(f"  ! fast taps failed, using slow ones: {e}")
-        device.tap(*TROOP_CARD)
-        # Every other point first, so one pass already covers all sides.
-        pts = ring_points()
-        device.tap_sequence(pts[::2] + pts[1::2], TAP_DELAY)
+        device.quick_taps([(*TROOP_CARD, 0.12)] + leftover_taps() + side_points())
     else:
         print("  ! some troops may be left")
-
-    frame = device.capture()
-    heroes = [c for c in HERO_CARDS if card_active(frame, c)]
-    print(f"Deploying {len(heroes)} heroes...")
-    if heroes:
-        print("Using hero abilities...")
-    print("Dropping spells across the base...")
-    device.quick_taps(finish_taps(heroes, card_active(frame, SPELL_CARD)))
 
     # A hero whose spots were in the red zone is still in the bar. The far
     # left and right corners are nearly always open. If the hero did deploy,
@@ -293,14 +287,14 @@ def finish_taps(heroes, spells):
     taps = []
     spots = hero_points()                # together, so the Warden helps them
     for card in heroes:
-        taps.append((*card, wait(0.12, 0.25)))
-        taps += [(x, y, wait(0.08, 0.18)) for x, y in spots]
+        taps.append((*card, wait(0.07, 0.14)))
+        taps += [(x, y, wait(0.05, 0.10)) for x, y in spots]
     for card in random.sample(heroes, len(heroes)):
         taps[-1] = (*taps[-1][:2], wait(*ABILITY_GAP))
-        taps.append((*card, 0.1))
+        taps.append((*card, 0.08))
     if spells:
-        taps.append((*SPELL_CARD, wait(0.12, 0.25)))
-        taps += [(x, y, wait(0.05, 0.12)) for x, y in spell_points()]
+        taps.append((*SPELL_CARD, wait(0.08, 0.15)))
+        taps += [(x, y, wait(0.03, 0.08)) for x, y in spell_points()]
     return taps
 
 
@@ -310,10 +304,22 @@ def _give_up(frame, message):
     raise AdbError(f"{message} Saved the screen to {path}")
 
 
-def play(device, auto_deploy=True):
-    """Play one attack from the village and return to it."""
+def play(device, auto_deploy=True, settle=HOME_SETTLE, after_attack=False):
+    """Play one attack from the village and return to it.
+
+    settle: how long the village must stay visible at the end.
+    after_attack: rewards of the attack before may still pop up.
+    """
+    try:
+        return _play(device, auto_deploy, settle, after_attack)
+    finally:
+        device.release_touch()
+
+
+def _play(device, auto_deploy, settle, after_attack):
     deployed_at = None
     fought = False
+    zoomed = False
     skips = 0
     ending = False
     high_damage = 0
@@ -333,43 +339,50 @@ def play(device, auto_deploy=True):
                 if auto_deploy and name == "end_battle" and now - since < 3:
                     time.sleep(0.3)      # Next can appear a moment later
                     continue
+                if auto_deploy and not zoomed:
+                    zoom_out(device)
+                    zoomed = True
+                frames = [None]
                 if (auto_deploy and name == "next" and MIN_LOOT
                         and skips < MAX_SKIPS):
-                    loot = scout_loot(device)
+                    loot = scout_loot(device, frames)
                     if loot is not None and loot < MIN_LOOT:
                         skips += 1
+                        zoomed = False
                         print(f"  below {MIN_LOOT:,}, next base (skip {skips})")
                         device.tap(center[0] + random.randint(-25, 25),
                                    center[1] + random.randint(-10, 10))
                         time.sleep(random.uniform(2.0, 3.0))
                         continue
                 if auto_deploy:
-                    deploy(device)
+                    deploy(device, frames[-1])
                 else:
                     print(">>> YOU HAVE THE CONTROLS. Deploy now; the bot "
                           "continues when the battle ends.")
                 deployed_at = time.time()
                 end_after = random.uniform(*END_AFTER)
+                end_damage = END_DAMAGE + random.randint(0, END_SPREAD)
             elif now - deployed_at > BATTLE_TIMEOUT:
                 _give_up(frame, "The battle did not end.")
             elif auto_deploy:
                 damage = loot_reader.read_damage(frame)
                 # Twice in a row, so one misread can't end the battle.
-                high_damage = high_damage + 1 if (damage or 0) >= END_DAMAGE else 0
+                high_damage = high_damage + 1 if (damage or 0) >= end_damage else 0
                 if high_damage >= 2 or now - deployed_at >= end_after:
                     if not ending:
                         print(f"Ending the battle: damage={damage}% after "
                               f"{now - deployed_at:.0f}s")
                     ending = True
                     device.tap(*center)
+                    time.sleep(0.5)      # the question needs a moment to open
             fought = True
-            time.sleep(1)
+            time.sleep(0.25)
             continue
 
         if name == "battle" and fought:
             # The Star Bonus reward opens a few seconds after arriving home,
             # so only finish once the village has stayed visible.
-            if now - since >= HOME_SETTLE:
+            if now - since >= settle:
                 return True
             time.sleep(0.5)
             continue
@@ -378,9 +391,9 @@ def play(device, auto_deploy=True):
             center = None                # not our question, leave it alone
 
         if name == "unknown":
-            if fought and green_button(frame):
+            if (fought or after_attack) and green_button(frame):
                 center = (960, 930)
-            elif fought and reward_room(frame):
+            elif (fought or after_attack) and reward_room(frame):
                 device.tap(960 + random.randint(-60, 60),
                            620 + random.randint(-40, 40))
                 time.sleep(random.uniform(0.15, 0.4))
@@ -396,7 +409,12 @@ def play(device, auto_deploy=True):
                 _give_up(frame, f"Tapping '{name}' has no effect.")
             device.tap(center[0] + random.randint(-25, 25),
                        center[1] + random.randint(-10, 10))
-        time.sleep(random.uniform(0.7, 1.8))
+        if name == "attack" and center and auto_deploy:
+            try:
+                device.hold_touch()      # get ready while the game searches
+            except AdbError as e:
+                print(f"  ! {e}")
+        time.sleep(random.uniform(0.45, 0.8))
 
 
 def test_screen(device, rounds=15):

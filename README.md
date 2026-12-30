@@ -187,7 +187,7 @@ uv pip install -r requirements.txt
 
 - Set the Android screen to **1920 x 1080 landscape**. Deploy points and OCR regions are pixel positions for that size.
 - One connected device is picked automatically. With several, use `--serial <id>` (see `adb devices`).
-- The Linux attack flow is in `adb_farm.py`, with its button images in `adb_assets/`. It spams the first troop card around the base, deploys up to three heroes, uses their abilities, drops the first spell card across the base, and ends the battle at 60% damage or 40-45 seconds after deploying (`END_DAMAGE` and `END_AFTER` in `adb_farm.py`). Placement, order and timing vary per attack.
+- The Linux attack flow is in `adb_farm.py`, with its button images in `adb_assets/`. It spams the first troop card around the base, deploys up to three heroes, uses their abilities, drops the first spell card across the base, and ends the battle at 50-53% damage (change it with `--end-damage 60`) or 40-45 seconds after deploying (`END_AFTER` in `adb_farm.py`). Placement, order and timing vary per attack.
 - It skips bases with less than 500,000 gold + elixir, at most 15 per attack. Change this with `--min-loot 800000`, or `--min-loot 0` to attack every base.
 - When gold or elixir is full and a builder is free, it upgrades your cheapest walls and keeps 5,000,000 of that resource. Change this with `--wall-reserve 2000000`, or turn it off with `--no-walls`. It never uses gems or Wall Rings. If gold and elixir both stay full, it stops.
 - It stops after 10 attacks. Use `--attacks 25` for another limit, or `--attacks 0` for none.

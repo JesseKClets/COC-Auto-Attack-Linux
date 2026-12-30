@@ -35,6 +35,7 @@ GPU_READY    = False   # set True once a CUDA device is actually confirmed
 BACKEND_NAME = "windows" if sys.platform == "win32" else "adb"
 ADB_SERIAL   = None
 MIN_LOOT     = 500_000 # --min-loot  adb: skip bases with less gold + elixir
+END_DAMAGE   = 50      # --end-damage  adb: end the battle at this %
 WALLS        = True    # --no-walls  adb: don't spend full storages on walls
 WALL_RESERVE = 5_000_000 # --wall-reserve  adb: gold and elixir to keep
 MAX_ATTACKS  = 0       # --attacks   stop after this many (0 = no limit)
@@ -1084,7 +1085,8 @@ def play_desktop(win, cfg, auto_deploy):
     return True
 
 
-def run_one_attack_cycle(win, cfg, resource_regions, storage_check, auto_deploy):
+def run_one_attack_cycle(win, cfg, resource_regions, storage_check, auto_deploy,
+                         after_attack=False):
     """auto_deploy=True  -> goblins/heroes/abilities (modes 1 & 2)
        auto_deploy=False -> just wait MANUAL_DEPLOY_WAIT, you play (mode 3)"""
     print("\n" + "#" * 60)
@@ -1118,7 +1120,11 @@ def run_one_attack_cycle(win, cfg, resource_regions, storage_check, auto_deploy)
     if BACKEND_NAME == "adb":
         import adb_farm
         adb_farm.MIN_LOOT = MIN_LOOT
-        adb_farm.play(_adb, auto_deploy)
+        adb_farm.END_DAMAGE = END_DAMAGE
+        # The loot check needs the final numbers; otherwise go right on.
+        adb_farm.play(_adb, auto_deploy,
+                      settle=adb_farm.HOME_SETTLE if storage_check else 1.0,
+                      after_attack=after_attack)
     elif not play_desktop(win, cfg, auto_deploy):
         return True
 
@@ -1176,7 +1182,8 @@ def mode_full_auto(cfg, storage_check, auto_deploy=True):
         while True:
             cfg = load_config()
             keep_going = run_one_attack_cycle(win, cfg, resource_regions,
-                                              storage_check, auto_deploy)
+                                              storage_check, auto_deploy,
+                                              after_attack=attacks > 0)
             if not keep_going:
                 print("Storage full - back to menu.")
                 break
@@ -1186,7 +1193,7 @@ def mode_full_auto(cfg, storage_check, auto_deploy=True):
                 if attacks >= MAX_ATTACKS:
                     print("Attack limit reached - back to menu.")
                     break
-            time.sleep(random.uniform(3, 15) if BACKEND_NAME == "adb" else 1.5)
+            time.sleep(random.uniform(0.5, 3) if BACKEND_NAME == "adb" else 1.5)
     except KeyboardInterrupt:
         print("\nCtrl+C - back to menu.")
     except Exception as e:
@@ -1280,6 +1287,9 @@ def parse_args():
     p.add_argument("--min-loot", type=int, default=MIN_LOOT,
                     help="adb only: skip bases with less gold + elixir than "
                          "this, 0 = attack every base (default: 500000)")
+    p.add_argument("--end-damage", type=int, default=END_DAMAGE,
+                   help="adb: end the battle at this damage, or up to 3 more "
+                        "(default: %(default)s; below 50 loses the star)")
     p.add_argument("--no-walls", action="store_true",
                    help="adb: don't upgrade walls when a storage is full")
     p.add_argument("--wall-reserve", type=int, default=WALL_RESERVE,
@@ -1305,7 +1315,7 @@ def parse_args():
 
 def main():
     global USE_GPU, FAST_MODE, BACKEND_NAME, ADB_SERIAL, MAX_ATTACKS, MIN_LOOT
-    global WALLS, WALL_RESERVE
+    global WALLS, WALL_RESERVE, END_DAMAGE
 
     args = parse_args()
     USE_GPU = args.gpu
@@ -1314,6 +1324,7 @@ def main():
     ADB_SERIAL = args.serial
     MIN_LOOT = args.min_loot
     WALLS = not args.no_walls
+    END_DAMAGE = args.end_damage
     WALL_RESERVE = args.wall_reserve
     MAX_ATTACKS = args.attacks
     if MAX_ATTACKS is None:
