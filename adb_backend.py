@@ -219,6 +219,10 @@ class AdbBackend:
                 f"input tap {int(x)} {int(y)}; sleep {random.uniform(low, high):.3f}"
                 for x, y in points[i:i + TAP_CHUNK]), timeout=30)
 
+    def swipe(self, start, end, seconds):
+        self._shell("input swipe {} {} {} {} {}".format(
+            *map(int, (*start, *end)), int(seconds * 1000)))
+
     def pinch_zoom_out(self, times=2):
         with self._fingers() as sock:
             for _ in range(times):

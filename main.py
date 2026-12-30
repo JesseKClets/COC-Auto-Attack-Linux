@@ -35,6 +35,8 @@ GPU_READY    = False   # set True once a CUDA device is actually confirmed
 BACKEND_NAME = "windows" if sys.platform == "win32" else "adb"
 ADB_SERIAL   = None
 MIN_LOOT     = 500_000 # --min-loot  adb: skip bases with less gold + elixir
+WALLS        = True    # --no-walls  adb: don't spend full storages on walls
+WALL_RESERVE = 5_000_000 # --wall-reserve  adb: gold and elixir to keep
 MAX_ATTACKS  = 0       # --attacks   stop after this many (0 = no limit)
 
 # =========================================================================
@@ -1089,6 +1091,12 @@ def run_one_attack_cycle(win, cfg, resource_regions, storage_check, auto_deploy)
     print("# Starting attack cycle")
     print("#" * 60)
 
+    if BACKEND_NAME == "adb" and auto_deploy and WALLS:
+        import adb_walls
+        if not adb_walls.spend_full_storages(_adb, WALL_RESERVE):
+            print("*** Gold and elixir are full. Stopping. ***\n")
+            return False
+
     before = None
     if storage_check:
         print("Scanning resources before attack...")
@@ -1272,6 +1280,11 @@ def parse_args():
     p.add_argument("--min-loot", type=int, default=MIN_LOOT,
                     help="adb only: skip bases with less gold + elixir than "
                          "this, 0 = attack every base (default: 500000)")
+    p.add_argument("--no-walls", action="store_true",
+                   help="adb: don't upgrade walls when a storage is full")
+    p.add_argument("--wall-reserve", type=int, default=WALL_RESERVE,
+                   help="adb: gold and elixir to keep when upgrading walls "
+                        "(default: %(default)s)")
     p.add_argument("--attacks", type=int, default=None,
                     help="stop after this many attacks, 0 = no limit "
                          "(default: 10 with adb, no limit on windows)")
@@ -1292,6 +1305,7 @@ def parse_args():
 
 def main():
     global USE_GPU, FAST_MODE, BACKEND_NAME, ADB_SERIAL, MAX_ATTACKS, MIN_LOOT
+    global WALLS, WALL_RESERVE
 
     args = parse_args()
     USE_GPU = args.gpu
@@ -1299,6 +1313,8 @@ def main():
     BACKEND_NAME = args.backend
     ADB_SERIAL = args.serial
     MIN_LOOT = args.min_loot
+    WALLS = not args.no_walls
+    WALL_RESERVE = args.wall_reserve
     MAX_ATTACKS = args.attacks
     if MAX_ATTACKS is None:
         MAX_ATTACKS = 10 if BACKEND_NAME == "adb" else 0
