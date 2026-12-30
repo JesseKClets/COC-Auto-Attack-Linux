@@ -171,9 +171,14 @@ def side_points(per_side=13):
 
 
 def hero_points():
-    """Two neighbouring points on a random side."""
+    """Two neighbouring points on a random side, then that side's corner.
+
+    The first open one takes the hero; the corner is nearly always open.
+    """
     at = random.uniform(0.08, 0.86)
-    return _along_ring([at, at + 0.06])
+    spots = _along_ring([at, at + 0.06])
+    corner = min(CORNERS, key=lambda c: abs(c[0] - spots[0][0]))
+    return spots + [tuple(v + random.randint(-JITTER, JITTER) for v in corner)]
 
 
 def spell_points(count=SPELL_COUNT):
@@ -318,6 +323,9 @@ def play(device, auto_deploy=True):
 
         if name in ("next", "end_battle", "surrender"):
             if deployed_at is None:
+                if auto_deploy and name == "end_battle" and now - since < 3:
+                    time.sleep(0.3)      # Next can appear a moment later
+                    continue
                 if (auto_deploy and name == "next" and MIN_LOOT
                         and skips < MAX_SKIPS):
                     loot = scout_loot(device)

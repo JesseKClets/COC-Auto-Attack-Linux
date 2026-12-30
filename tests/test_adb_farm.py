@@ -61,7 +61,10 @@ class Farm(unittest.TestCase):
 
     def test_heroes_land_together_on_the_ring(self):
         for _ in range(50):
-            (x1, y1), (x2, y2) = af.hero_points()
+            (x1, y1), (x2, y2), last = af.hero_points()
+            self.assertTrue(any(abs(last[0] - x) <= af.JITTER and
+                                abs(last[1] - y) <= af.JITTER
+                                for x, y in af.CORNERS))
             self.assertLess(abs(x1 - x2) + abs(y1 - y2), 400)
             self.assertTrue(150 < x1 < 1720 and 60 < y1 < 770)
 
@@ -76,11 +79,11 @@ class Farm(unittest.TestCase):
         for _ in range(30):
             taps = af.finish_taps(af.HERO_CARDS, True)
             at = [t[:2] for t in taps]
-            self.assertEqual(at[0:9:3], af.HERO_CARDS)
-            self.assertEqual(sorted(at[9:12]), af.HERO_CARDS)
-            self.assertEqual(at[12], af.SPELL_CARD)
-            self.assertEqual(len(at), 24)
-            self.assertLess(sum(t[2] for t in taps), 7)
+            self.assertEqual(at[0:12:4], af.HERO_CARDS)
+            self.assertEqual(sorted(at[12:15]), af.HERO_CARDS)
+            self.assertEqual(at[15], af.SPELL_CARD)
+            self.assertEqual(len(at), 27)
+            self.assertLess(sum(t[2] for t in taps), 8)
         self.assertEqual(af.finish_taps([], False), [])
 
     def _deploy_with_stuck_hero(self, opens_at):
@@ -163,6 +166,28 @@ class Farm(unittest.TestCase):
     def test_ends_after_time(self):
         for damage in (59, None):
             self.assertTrue(40 <= self.battle(damage, 1) <= 47)
+
+    def test_waits_for_next_before_attacking(self):
+        clock = [0.0]
+
+        class Stop(Exception):
+            pass
+
+        def run(seen):
+            names = iter(seen)
+            with mock.patch.object(af, "classify",
+                                   side_effect=lambda _f: (next(names, seen[-1]), (1, 1))), \
+                    mock.patch.object(af, "scout_loot", side_effect=Stop) as scout, \
+                    mock.patch.object(af, "deploy", side_effect=Stop) as deploy, \
+                    mock.patch.object(af.time, "time", side_effect=lambda: clock[0]), \
+                    mock.patch.object(af.time, "sleep", side_effect=lambda t: clock.__setitem__(
+                        0, clock[0] + t)), mock.patch("builtins.print"):
+                with self.assertRaises(Stop):
+                    af.play(mock.Mock())
+            return scout.called, deploy.called
+
+        self.assertEqual(run(["end_battle", "next"]), (True, False))
+        self.assertEqual(run(["end_battle"]), (False, True))   # Next never comes
 
     def test_stuck_menu_stops(self):
         dev = mock.Mock()
