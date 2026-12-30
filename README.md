@@ -179,18 +179,21 @@ Windows → Settings → System → Power & sleep → **Sleep: Never**.
 On Linux the bot talks to Android over ADB, so it doesn't use your mouse and the game window doesn't need to be visible. **This is new and still being tested.**
 
 ```bash
-sudo pacman -S android-tools scrcpy   # Arch / CachyOS; scrcpy is used for pinch zoom
+sudo pacman -S android-tools scrcpy   # Arch / CachyOS; scrcpy is needed for zooming and deploying
 uv venv --python 3.12
 uv pip install -r requirements.txt
 .venv/bin/python main.py
 ```
 
 - Set the Android screen to **1920 x 1080 landscape**. Deploy points and OCR regions are pixel positions for that size.
+- **Army:** the card bar must hold, from left to right, one troop card, your heroes (up to three) and one spell card with up to 11 spells. It was tested with a mixed Barbarian/Archer card, three heroes and 11 Earthquakes. Another layout needs other card positions in `adb_farm.py`.
 - One connected device is picked automatically. With several, use `--serial <id>` (see `adb devices`).
-- The Linux attack flow is in `adb_farm.py`, with its button images in `adb_assets/`. It spams the first troop card around the base, deploys up to three heroes, uses their abilities, drops the first spell card across the base, and ends the battle at 50-53% damage (change it with `--end-damage 60`) or 40-45 seconds after deploying (`END_AFTER` in `adb_farm.py`). Placement, order and timing vary per attack.
+- The Linux attack flow is in `adb_farm.py`, with its button images in `adb_assets/`. It randomly either holds and drags the troop card around the base or taps both sides quickly, deploys up to three heroes, uses their abilities, drops the spells across the base, and ends the battle at 50-53% damage (change it with `--end-damage 60`) or 40-45 seconds after deploying (`END_AFTER` in `adb_farm.py`). Placement, order and timing vary per attack.
 - It skips bases with less than 500,000 gold + elixir, at most 15 per attack. Change this with `--min-loot 800000`, or `--min-loot 0` to attack every base.
 - When gold or elixir is full and a builder is free, it upgrades your cheapest walls and keeps 5,000,000 of that resource. Change this with `--wall-reserve 2000000`, or turn it off with `--no-walls`. It never uses gems or Wall Rings. If gold and elixir both stay full, it stops.
 - It stops after 10 attacks. Use `--attacks 25` for another limit, or `--attacks 0` for none.
+- If it says Android can't take screenshots any more, restart Waydroid or the emulator.
+- Bots are against Supercell's rules and can get an account banned, so don't use this on an account you can't afford to lose.
 - Run mode 4 first: it only looks at the screen and prints which screen it recognises.
 - `--backend windows` or `--backend adb` overrides the default for your system.
 
