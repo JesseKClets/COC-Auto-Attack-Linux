@@ -17,6 +17,7 @@ A Python-based automation bot for Clash of Clans running on the Google Play Game
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Setting up Google Play Games](#setting-up-google-play-games)
+- [Linux (Waydroid, emulator or phone)](#linux-waydroid-emulator-or-phone)
 - [First-Time Calibration](#first-time-calibration)
 - [Usage](#usage)
 - [Menu Options](#menu-options)
@@ -170,6 +171,27 @@ The bot uses **absolute screen coordinates** for deploy. Keep the CoC window at 
 ### 8. Disable screen savers / display sleep
 
 Windows → Settings → System → Power & sleep → **Sleep: Never**.
+
+---
+
+## Linux (Waydroid, emulator or phone)
+
+On Linux the bot talks to Android over ADB, so it doesn't use your mouse and the game window doesn't need to be visible. **This is new and still being tested.**
+
+```bash
+sudo pacman -S android-tools scrcpy   # Arch / CachyOS; scrcpy is used for pinch zoom
+uv venv --python 3.12
+uv pip install -r requirements.txt
+.venv/bin/python main.py
+```
+
+- Set the Android screen to **1920 x 1080 landscape**. Deploy points and OCR regions are pixel positions for that size.
+- One connected device is picked automatically. With several, use `--serial <id>` (see `adb devices`).
+- The Linux attack flow is in `adb_farm.py`, with its button images in `adb_assets/`. It spams the first troop card around the base, deploys up to three heroes, uses their abilities, drops the first spell card across the base, and ends the battle at 60% damage or 40-45 seconds after deploying (`END_DAMAGE` and `END_AFTER` in `adb_farm.py`). Placement, order and timing vary per attack.
+- It skips bases with less than 500,000 gold + elixir, at most 15 per attack. Change this with `--min-loot 800000`, or `--min-loot 0` to attack every base.
+- It stops after 10 attacks. Use `--attacks 25` for another limit, or `--attacks 0` for none.
+- Run mode 4 first: it only looks at the screen and prints which screen it recognises.
+- `--backend windows` or `--backend adb` overrides the default for your system.
 
 ---
 

@@ -15,6 +15,7 @@ Modes:
 """
 
 import os
+import sys
 import csv
 import re
 import time
@@ -28,9 +29,13 @@ from datetime import datetime
 # =========================================================================
 # RUNTIME FLAGS (set from CLI args in main())
 # =========================================================================
-USE_GPU   = False   # --gpu       try cv2.cuda template matching
-FAST_MODE = False   # --fast      stop scale search at first good hit
-GPU_READY = False   # set True once a CUDA device is actually confirmed
+USE_GPU      = False   # --gpu       try cv2.cuda template matching
+FAST_MODE    = False   # --fast      stop scale search at first good hit
+GPU_READY    = False   # set True once a CUDA device is actually confirmed
+BACKEND_NAME = "windows" if sys.platform == "win32" else "adb"
+ADB_SERIAL   = None
+MIN_LOOT     = 500_000 # --min-loot  adb: skip bases with less gold + elixir
+MAX_ATTACKS  = 0       # --attacks   stop after this many (0 = no limit)
 
 # =========================================================================
 # LAZY MODULE LOADING
@@ -41,6 +46,19 @@ np = None
 gw = None
 RapidOCR = None
 mss_mod = None
+_adb = None
+AdbError = None
+_ocr_engine = None
+
+
+def _ensure_adb():
+    global _adb, AdbError
+    if _adb is None:
+        print("  [deps] importing adb_backend...")
+        from adb_backend import AdbBackend as _AdbBackend, AdbError as _AdbError
+        AdbError = _AdbError
+        _adb = _AdbBackend(serial=ADB_SERIAL)
+    return _adb
 
 
 def _ensure_pyautogui():
@@ -55,7 +73,10 @@ def _ensure_pyautogui():
 
 def _ensure_full_deps(need_ocr=False):
     global cv2, np, gw, RapidOCR
-    _ensure_pyautogui()
+    if BACKEND_NAME == "adb":
+        _ensure_adb()
+    else:
+        _ensure_pyautogui()
 
     if cv2 is None:
         print("  [deps] importing opencv-python...")
@@ -67,7 +88,7 @@ def _ensure_full_deps(need_ocr=False):
         import numpy as _np
         np = _np
 
-    if gw is None:
+    if BACKEND_NAME != "adb" and gw is None:
         print("  [deps] importing pygetwindow...")
         import pygetwindow as _gw
         gw = _gw
@@ -83,7 +104,8 @@ def _ensure_full_deps(need_ocr=False):
             print("      Falling back to mode without storage check.\n")
             return False
 
-    _ensure_mss()
+    if BACKEND_NAME != "adb":
+        _ensure_mss()
     _check_gpu()
     return True
 
@@ -279,9 +301,11 @@ def print_menu():
     print()
     print("  0) Exit")
     print("=" * 60)
-    print(f"  gpu={'ON' if (USE_GPU and GPU_READY) else ('requested, unavailable' if USE_GPU else 'off')}"
+    cap_label = "adb" if BACKEND_NAME == "adb" else ("mss" if mss_mod else "pyautogui")
+    print(f"  backend={BACKEND_NAME}"
+          f"   gpu={'ON' if (USE_GPU and GPU_READY) else ('requested, unavailable' if USE_GPU else 'off')}"
           f"   fast={'ON' if FAST_MODE else 'off'}"
-          f"   capture={'mss' if mss_mod else 'pyautogui'}")
+          f"   capture={cap_label}")
 
 
 # =========================================================================
@@ -363,23 +387,29 @@ def print_resources(tag, res):
 # OCR
 # =========================================================================
 def load_regions():
-    if os.path.exists(REGIONS_FILE):
+    path = REGIONS_FILE
+    if BACKEND_NAME == "adb":
+        path = os.path.join(ASSET_DIR, "adb_assets", "resource_regions.json")
+    if os.path.exists(path):
         try:
-            with open(REGIONS_FILE) as f:
+            with open(path) as f:
                 data = json.load(f)
             if data:
                 return data
         except Exception as e:
-            print(f"  ! could not read {REGIONS_FILE}: {e}, using defaults")
+            print(f"  ! could not read {path}: {e}, using defaults")
     return dict(DEFAULT_REGIONS)
 
 
-def _preprocess(crop_rgb):
-    gray = cv2.cvtColor(crop_rgb, cv2.COLOR_RGB2GRAY)
-    _, thresh = cv2.threshold(gray, 180, 255, cv2.THRESH_BINARY)
+def _preprocess(crop_bgr):
+    # Keep only white text: the lowest channel is bright for white digits but
+    # dark for the gold/elixir bars behind them.
+    white = crop_bgr.min(axis=2)
+    # Relative to the brightest text, because Android dims the screen when idle.
+    _, thresh = cv2.threshold(white, 0.84 * white.max(), 255, cv2.THRESH_BINARY)
     h, w = thresh.shape
     thresh = cv2.resize(thresh, (w * 3, h * 3), interpolation=cv2.INTER_CUBIC)
-    return thresh
+    return cv2.copyMakeBorder(thresh, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=0)
 
 
 def _parse_number(text):
@@ -388,20 +418,21 @@ def _parse_number(text):
 
 
 def read_resources(regions, verbose=True):
+    global _ocr_engine
     win = find_game_window()
     if win is None:
         return None
 
     rect = get_region(win)
-    shot = pyautogui.screenshot(region=rect)
-    img = np.array(shot)
+    img = capture(rect)
 
     if SAVE_DEBUG:
         os.makedirs(DEBUG_DIR, exist_ok=True)
-        cv2.imwrite(os.path.join(DEBUG_DIR, "_window.png"),
-                    cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+        cv2.imwrite(os.path.join(DEBUG_DIR, "_window.png"), img)
 
-    engine = RapidOCR()
+    if _ocr_engine is None:
+        _ocr_engine = RapidOCR()
+    engine = _ocr_engine
     out = {}
 
     for name in ("gold", "elixir", "dark_elixir", "gems"):
@@ -417,8 +448,7 @@ def read_resources(regions, verbose=True):
             continue
 
         if SAVE_DEBUG:
-            cv2.imwrite(os.path.join(DEBUG_DIR, f"{name}.png"),
-                        cv2.cvtColor(crop, cv2.COLOR_RGB2BGR))
+            cv2.imwrite(os.path.join(DEBUG_DIR, f"{name}.png"), crop)
 
         processed = _preprocess(crop)
         try:
@@ -433,6 +463,8 @@ def read_resources(regions, verbose=True):
                 print(f"    [{name}] raw='' -> None")
             continue
 
+        # Digit groups can come back in any order; join them left to right.
+        result = sorted(result, key=lambda item: min(p[0] for p in item[0]))
         text = " ".join(item[1] for item in result)
         value = _parse_number(text)
 
@@ -452,6 +484,8 @@ def read_resources(regions, verbose=True):
 # WINDOW + MATCHING
 # =========================================================================
 def find_game_window():
+    if BACKEND_NAME == "adb":
+        return _adb
     for w in gw.getAllWindows():
         if WINDOW_TITLE_KEYWORD.lower() in w.title.lower() and w.width > 0 and w.height > 0:
             return w
@@ -459,6 +493,9 @@ def find_game_window():
 
 
 def ensure_game_running():
+    if BACKEND_NAME == "adb":
+        _adb.ensure_running()
+        return _adb
     win = find_game_window()
     if win:
         return win
@@ -493,6 +530,8 @@ def get_region(win, force_activate=False):
     every other call.
     """
     global _last_activate_ts
+    if BACKEND_NAME == "adb":
+        return _adb.get_region()
     win = find_game_window() or win
     now = time.time()
 
@@ -530,6 +569,13 @@ def click_region_point(region, rel_x, rel_y):
     abs_x = region[0] + rel_x
     abs_y = region[1] + rel_y
 
+    if BACKEND_NAME == "adb":
+        screen_w, screen_h = _adb.size()
+        safe_x = min(max(abs_x, 2), screen_w - 2)
+        safe_y = min(max(abs_y, 2), screen_h - 2)
+        _adb.tap(safe_x, safe_y)
+        return
+
     screen_w, screen_h = pyautogui.size()
     safe_x = min(max(abs_x, 2), screen_w - 2)
     safe_y = min(max(abs_y, 2), screen_h - 2)
@@ -547,6 +593,8 @@ _mss_thread_local = {}
 
 
 def capture(region):
+    if BACKEND_NAME == "adb":
+        return _adb.capture(region=region)
     left, top, width, height = region
     if mss_mod:
         # mss instances aren't thread-safe to share, but we're single
@@ -781,6 +829,14 @@ def _clamp(v, lo, hi):
 
 def zoom_out_and_center(win=None, times=ZOOM_OUT_TIMES):
     print(f"Zooming out ({times} steps) before deploy...")
+    if BACKEND_NAME == "adb":
+        try:
+            _adb.pinch_zoom_out(times=times)
+            print("  zoom-out done.")
+        except AdbError as e:
+            # Same as the desktop path: a failed zoom must not abandon a battle.
+            print(f"  ! zoom failed, deploy points may be off: {e}")
+        return
     if win is not None:
         region = get_region(win)
         cx = region[0] + region[2] // 2
@@ -858,18 +914,27 @@ def deploy_goblins():
         points = list(reversed(GOBLIN_LOOP)) if direction == "reverse" else GOBLIN_LOOP
         print(f"  Pass {p + 1}/{GOBLIN_NUM_PASSES} ({direction})")
 
-        for (x, y) in points:
-            jx = _clamp(x + random.randint(-GOBLIN_JITTER, GOBLIN_JITTER),
-                        DEPLOY_MIN_X, DEPLOY_MAX_X)
-            jy = _clamp(y + random.randint(-GOBLIN_JITTER, GOBLIN_JITTER),
-                        DEPLOY_MIN_Y, DEPLOY_MAX_Y)
-            try:
-                pyautogui.moveTo(jx, jy)
-                pyautogui.click()
-            except pyautogui.FailSafeException:
-                print("  ! fail-safe on goblin tap")
-                continue
-            time.sleep(GOBLIN_TAP_DELAY)
+        jittered = [
+            (
+                _clamp(x + random.randint(-GOBLIN_JITTER, GOBLIN_JITTER),
+                       DEPLOY_MIN_X, DEPLOY_MAX_X),
+                _clamp(y + random.randint(-GOBLIN_JITTER, GOBLIN_JITTER),
+                       DEPLOY_MIN_Y, DEPLOY_MAX_Y),
+            )
+            for (x, y) in points
+        ]
+
+        if BACKEND_NAME == "adb":
+            _adb.tap_sequence(jittered, GOBLIN_TAP_DELAY)
+        else:
+            for (jx, jy) in jittered:
+                try:
+                    pyautogui.moveTo(jx, jy)
+                    pyautogui.click()
+                except pyautogui.FailSafeException:
+                    print("  ! fail-safe on goblin tap")
+                    continue
+                time.sleep(GOBLIN_TAP_DELAY)
 
         if p < GOBLIN_NUM_PASSES - 1:
             pause = random.uniform(GOBLIN_PASS_DELAY_MIN, GOBLIN_PASS_DELAY_MAX)
@@ -892,22 +957,28 @@ def deploy_heroes():
 
     for num, hero_btn, spot in plan:
         print(f"  Hero {num} -> {spot}")
-        try:
-            pyautogui.moveTo(*hero_btn)
-            pyautogui.click()
-        except pyautogui.FailSafeException:
-            print(f"    ! fail-safe on hero {num} select")
-            continue
+        if BACKEND_NAME == "adb":
+            _adb.tap(*hero_btn)
+        else:
+            try:
+                pyautogui.moveTo(*hero_btn)
+                pyautogui.click()
+            except pyautogui.FailSafeException:
+                print(f"    ! fail-safe on hero {num} select")
+                continue
         time.sleep(HERO_SELECT_DELAY)
 
         cx, cy = spot
         for _ in range(HERO_TAPS_PER_SPOT):
-            try:
-                pyautogui.moveTo(cx, cy)
-                pyautogui.click()
-            except pyautogui.FailSafeException:
-                print(f"    ! fail-safe on hero {num} tap")
-                break
+            if BACKEND_NAME == "adb":
+                _adb.tap(cx, cy)
+            else:
+                try:
+                    pyautogui.moveTo(cx, cy)
+                    pyautogui.click()
+                except pyautogui.FailSafeException:
+                    print(f"    ! fail-safe on hero {num} tap")
+                    break
             time.sleep(HERO_TAP_DELAY)
         time.sleep(HERO_BETWEEN_DELAY)
 
@@ -917,12 +988,15 @@ def activate_hero_abilities():
     time.sleep(HERO_ABILITY_WAIT)
     for i, hero_btn in enumerate(HERO_BUTTONS, 1):
         print(f"  Ability {i} -> {hero_btn}")
-        try:
-            pyautogui.moveTo(*hero_btn)
-            pyautogui.click()
-        except pyautogui.FailSafeException:
-            print(f"    ! fail-safe on ability {i}")
-            continue
+        if BACKEND_NAME == "adb":
+            _adb.tap(*hero_btn)
+        else:
+            try:
+                pyautogui.moveTo(*hero_btn)
+                pyautogui.click()
+            except pyautogui.FailSafeException:
+                print(f"    ! fail-safe on ability {i}")
+                continue
         time.sleep(HERO_ABILITY_DELAY)
 
 
@@ -958,6 +1032,52 @@ def is_storage_full(res):
 # =========================================================================
 # ATTACK CYCLE
 # =========================================================================
+def play_desktop(win, cfg, auto_deploy):
+    """Menu clicks, deploy and return home for the Windows backend."""
+    if not wait_and_click(win, cfg, "attack_menu", "Home Attack! icon"):
+        return False
+    time.sleep(POST_CLICK_PAUSE)
+
+    if not wait_and_click(win, cfg, "find_match", "Find a Match"):
+        return False
+
+    wait_until_gone(win, cfg, "find_match", "matchmaking", timeout=MATCHMAKING_TIMEOUT)
+    print("Base found, confirming attack...")
+    time.sleep(POST_CLICK_PAUSE)
+
+    if not wait_and_click(win, cfg, "attack_go", "Attack! (base preview)"):
+        return False
+
+    if auto_deploy:
+        full_deploy(win, cfg)
+        print(f"Waiting {BATTLE_END_WAIT}s for the battle to end...")
+        try:
+            time.sleep(BATTLE_END_WAIT)
+        except KeyboardInterrupt:
+            print("  [Ctrl+C] skipping wait...")
+    else:
+        # Manual deploy window.
+        print(f"\n>>> YOU HAVE THE CONTROLS. Deploy manually now.")
+        print(f">>> Bot resumes in {MANUAL_DEPLOY_WAIT:.0f}s "
+              f"(Ctrl+C skips the rest of the wait and proceeds).\n")
+        try:
+            time.sleep(MANUAL_DEPLOY_WAIT)
+        except KeyboardInterrupt:
+            print("  [Ctrl+C] skipping manual-deploy wait...")
+
+    if not wait_and_click(win, cfg, "end_battle", "End Battle"):
+        return False
+    time.sleep(POST_CLICK_PAUSE)
+
+    if not click_surrender_okay(win, cfg):
+        return False
+    time.sleep(POST_CLICK_PAUSE)
+
+    if not wait_and_click(win, cfg, "return_home", "Return Home", timeout=15):
+        return False
+    return True
+
+
 def run_one_attack_cycle(win, cfg, resource_regions, storage_check, auto_deploy):
     """auto_deploy=True  -> goblins/heroes/abilities (modes 1 & 2)
        auto_deploy=False -> just wait MANUAL_DEPLOY_WAIT, you play (mode 3)"""
@@ -983,46 +1103,11 @@ def run_one_attack_cycle(win, cfg, resource_regions, storage_check, auto_deploy)
                   f"gold={MAX_GOLD - before['gold']:,}  "
                   f"elixir={MAX_ELIXIR - before['elixir']:,}")
 
-    if not wait_and_click(win, cfg, "attack_menu", "Home Attack! icon"):
-        return True
-    time.sleep(POST_CLICK_PAUSE)
-
-    if not wait_and_click(win, cfg, "find_match", "Find a Match"):
-        return True
-
-    wait_until_gone(win, cfg, "find_match", "matchmaking", timeout=MATCHMAKING_TIMEOUT)
-    print("Base found, confirming attack...")
-    time.sleep(POST_CLICK_PAUSE)
-
-    if not wait_and_click(win, cfg, "attack_go", "Attack! (base preview)"):
-        return True
-
-    if auto_deploy:
-        full_deploy(win, cfg)
-        print(f"Waiting {BATTLE_END_WAIT}s for the battle to end...")
-        try:
-            time.sleep(BATTLE_END_WAIT)
-        except KeyboardInterrupt:
-            print("  [Ctrl+C] skipping wait...")
-    else:
-        # Manual deploy window.
-        print(f"\n>>> YOU HAVE THE CONTROLS. Deploy manually now.")
-        print(f">>> Bot resumes in {MANUAL_DEPLOY_WAIT:.0f}s "
-              f"(Ctrl+C skips the rest of the wait and proceeds).\n")
-        try:
-            time.sleep(MANUAL_DEPLOY_WAIT)
-        except KeyboardInterrupt:
-            print("  [Ctrl+C] skipping manual-deploy wait...")
-
-    if not wait_and_click(win, cfg, "end_battle", "End Battle"):
-        return True
-    time.sleep(POST_CLICK_PAUSE)
-
-    if not click_surrender_okay(win, cfg):
-        return True
-    time.sleep(POST_CLICK_PAUSE)
-
-    if not wait_and_click(win, cfg, "return_home", "Return Home", timeout=15):
+    if BACKEND_NAME == "adb":
+        import adb_farm
+        adb_farm.MIN_LOOT = MIN_LOOT
+        adb_farm.play(_adb, auto_deploy)
+    elif not play_desktop(win, cfg, auto_deploy):
         return True
 
     if storage_check:
@@ -1073,9 +1158,9 @@ def mode_full_auto(cfg, storage_check, auto_deploy=True):
         resource_regions = load_regions()
         print(f"Resource regions: {resource_regions}\n")
 
-    win = ensure_game_running()
-
     try:
+        win = ensure_game_running()
+        attacks = 0
         while True:
             cfg = load_config()
             keep_going = run_one_attack_cycle(win, cfg, resource_regions,
@@ -1083,9 +1168,20 @@ def mode_full_auto(cfg, storage_check, auto_deploy=True):
             if not keep_going:
                 print("Storage full - back to menu.")
                 break
-            time.sleep(1.5)
+            attacks += 1
+            if MAX_ATTACKS:
+                print(f"Attack {attacks}/{MAX_ATTACKS} done.")
+                if attacks >= MAX_ATTACKS:
+                    print("Attack limit reached - back to menu.")
+                    break
+            time.sleep(random.uniform(3, 15) if BACKEND_NAME == "adb" else 1.5)
     except KeyboardInterrupt:
         print("\nCtrl+C - back to menu.")
+    except Exception as e:
+        if AdbError is not None and isinstance(e, AdbError):
+            print(f"\n[adb error] {e}\nReturning to menu.")
+            return
+        raise
 
 
 # =========================================================================
@@ -1100,14 +1196,20 @@ def mode_test(cfg, rounds=15):
       - sanity-check that assets still match after a UI update
     """
     print("\nTEST / CALIBRATE (no clicks, Ctrl+C to stop early)")
-    print(f"gpu={'ON' if (USE_GPU and GPU_READY) else 'off'}  "
+    cap_label = "adb" if BACKEND_NAME == "adb" else ("mss" if mss_mod else "pyautogui")
+    print(f"backend={BACKEND_NAME}  "
+          f"gpu={'ON' if (USE_GPU and GPU_READY) else 'off'}  "
           f"fast={'ON' if FAST_MODE else 'off'}  "
-          f"capture={'mss' if mss_mod else 'pyautogui'}\n")
+          f"capture={cap_label}\n")
 
-    win = ensure_game_running()
     totals = {k: {"scores": [], "times_ms": [], "hits": 0} for k in ASSETS}
 
     try:
+        win = ensure_game_running()
+        if BACKEND_NAME == "adb":
+            import adb_farm
+            adb_farm.test_screen(_adb, rounds)
+            return
         for r in range(1, rounds + 1):
             region = get_region(win)
             screen = capture(region)
@@ -1133,6 +1235,11 @@ def mode_test(cfg, rounds=15):
             time.sleep(0.3)
     except KeyboardInterrupt:
         print("\n  [Ctrl+C] stopping test early...")
+    except Exception as e:
+        if AdbError is not None and isinstance(e, AdbError):
+            print(f"\n[adb error] {e}\nReturning to menu.")
+            return
+        raise
 
     print("\n=== Summary (avg score / avg time / hit rate) ===")
     for asset_key, d in totals.items():
@@ -1153,6 +1260,17 @@ def mode_test(cfg, rounds=15):
 # =========================================================================
 def parse_args():
     p = argparse.ArgumentParser(description="Clash of Clans Auto-Attack Bot")
+    default_backend = "windows" if sys.platform == "win32" else "adb"
+    p.add_argument("--backend", choices=("windows", "adb"), default=default_backend,
+                    help=f"input/capture backend (default: {default_backend})")
+    p.add_argument("--serial", default=None,
+                    help="optional adb device serial (used with --backend adb)")
+    p.add_argument("--min-loot", type=int, default=MIN_LOOT,
+                    help="adb only: skip bases with less gold + elixir than "
+                         "this, 0 = attack every base (default: 500000)")
+    p.add_argument("--attacks", type=int, default=None,
+                    help="stop after this many attacks, 0 = no limit "
+                         "(default: 10 with adb, no limit on windows)")
     p.add_argument("--gpu", action="store_true",
                     help="use cv2.cuda template matching if a CUDA device + "
                          "opencv-contrib-python (CUDA build) are available; "
@@ -1169,11 +1287,17 @@ def parse_args():
 
 
 def main():
-    global USE_GPU, FAST_MODE
+    global USE_GPU, FAST_MODE, BACKEND_NAME, ADB_SERIAL, MAX_ATTACKS, MIN_LOOT
 
     args = parse_args()
     USE_GPU = args.gpu
     FAST_MODE = args.fast
+    BACKEND_NAME = args.backend
+    ADB_SERIAL = args.serial
+    MIN_LOOT = args.min_loot
+    MAX_ATTACKS = args.attacks
+    if MAX_ATTACKS is None:
+        MAX_ATTACKS = 10 if BACKEND_NAME == "adb" else 0
 
     print("Loading config...")
     cfg = load_config()

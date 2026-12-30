@@ -1,0 +1,109 @@
+import os
+import sys
+import unittest
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import adb_farm as af
+from adb_backend import AdbError
+
+
+def screen(*names):
+    rng = np.random.default_rng(1)
+    f = rng.integers(0, 60, (1080, 1920, 3), np.uint8)
+    for n in names:
+        t = af._template(n)
+        x, y = af.BUTTONS[n]
+        f[y:y + t.shape[0], x:x + t.shape[1]] = t
+    return f
+
+
+class Farm(unittest.TestCase):
+    def test_each_button_is_recognised(self):
+        for n in af.BUTTONS:
+            self.assertEqual(af.classify(screen(n))[0], n)
+
+    def test_popup_wins_over_village(self):
+        self.assertEqual(af.classify(screen("battle", "dismiss"))[0], "dismiss")
+
+    def test_unknown_and_blank(self):
+        self.assertEqual(af.classify(screen()), ("unknown", None))
+        self.assertEqual(af.classify(np.full((1080, 1920, 3), 255, np.uint8))[0],
+                         "unknown")
+
+    def test_wrong_size(self):
+        with self.assertRaises(AdbError):
+            af.classify(np.zeros((720, 1280, 3), np.uint8))
+
+    def test_ring_avoids_buttons_and_troop_bar(self):
+        for _ in range(200):
+            pts = af.ring_points()
+            self.assertEqual(len(pts), 26)
+            for x, y in pts:
+                self.assertTrue(150 < x < 1720 and 60 < y < 770)
+                self.assertFalse(x > 1580 and y > 690)      # Next button
+
+    def test_heroes_land_together_on_the_ring(self):
+        for _ in range(50):
+            (x1, y1), (x2, y2) = af.hero_points()
+            self.assertLess(abs(x1 - x2) + abs(y1 - y2), 400)
+            self.assertTrue(150 < x1 < 1720 and 60 < y1 < 770)
+
+    def test_spells_spread_inside_the_base(self):
+        for _ in range(50):
+            pts = af.spell_points()
+            self.assertEqual(len(pts), 11)
+            for x, y in pts:
+                self.assertTrue(470 < x < 1340 and 195 < y < 745)
+
+    def test_loot_needs_two_equal_readings(self):
+        a = {"gold": 100, "elixir": 50, "dark_elixir": 1}
+        b = {"gold": 900, "elixir": 50, "dark_elixir": None}
+        none = dict.fromkeys(a)
+        for reads, want in (([b, a, a], 150), ([none] * 5, None), ([a, b, a, b, a], None)):
+            with mock.patch.object(af.loot_reader, "read_loot", side_effect=reads), \
+                    mock.patch.object(af.time, "sleep"):
+                self.assertEqual(af.scout_loot(mock.Mock()), want)
+
+    def battle(self, damage, clock_step):
+        """Play from a deployed battle; return the taps and the time used."""
+        dev, clock, state = mock.Mock(), [0.0], ["surrender"]
+        dev.capture.side_effect = lambda: screens[state[0]]
+        screens = {n: screen(n) for n in ("surrender", "okay", "battle")}
+
+        def tap(x, y):
+            state[0] = {"surrender": "okay", "okay": "battle"}.get(state[0], "battle")
+            taps.append(clock[0])
+        taps = []
+        dev.tap.side_effect = tap
+
+        def sleep(t):
+            clock[0] += t * clock_step
+        with mock.patch.object(af, "deploy"), \
+                mock.patch.object(af.loot_reader, "read_damage", return_value=damage), \
+                mock.patch.object(af.time, "time", side_effect=lambda: clock[0]), \
+                mock.patch.object(af.time, "sleep", side_effect=sleep):
+            self.assertTrue(af.play(dev))
+        self.assertEqual(len(taps), 2)       # Surrender, Okay
+        return taps[0]
+
+    def test_ends_at_damage(self):
+        self.assertLess(self.battle(60, 1), 5)
+
+    def test_ends_after_time(self):
+        for damage in (59, None):
+            self.assertTrue(40 <= self.battle(damage, 1) <= 47)
+
+    def test_stuck_menu_stops(self):
+        dev = mock.Mock()
+        dev.capture.return_value = screen("find_match")
+        with mock.patch.object(af.time, "sleep"), \
+                mock.patch.object(af.cv2, "imwrite"):
+            with self.assertRaisesRegex(AdbError, "no effect"):
+                af.play(dev)
+
+
+if __name__ == "__main__":
+    unittest.main()
