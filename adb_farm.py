@@ -156,6 +156,13 @@ def drag_path():
     return path if random.random() < 0.5 else path[::-1]
 
 
+def leftover_taps(count=8):
+    """Taps in the open corners, for cards the drag could not place."""
+    first = random.randrange(2)
+    return [tuple(v + random.randint(-JITTER, JITTER)
+                  for v in CORNERS[(first + i) % 2]) for i in range(count)]
+
+
 def side_points(per_side=13):
     """Points going down (or up) both sides at once: left, right, left, ..."""
     # Along the ring, 0 is the left bottom, 1 the right bottom, and the top
@@ -227,7 +234,7 @@ def deploy(device):
         if random.random() < DRAG_CHANCE:
             print("  hold and drag")
             device.hold_drag(drag_path(), random.uniform(*HOLD_TIME),
-                             random.uniform(*DRAG_TIME))
+                             random.uniform(*DRAG_TIME), leftover_taps())
         else:
             print("  fast taps on both sides")
             device.quick_taps(side_points())

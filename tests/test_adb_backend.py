@@ -145,6 +145,11 @@ class Backend(unittest.TestCase):
                 mock.patch.object(ab.time, "sleep",
                                   side_effect=lambda t: clock.__setitem__(0, clock[0] + t)):
             b.hold_drag([(400, 745), (900, 85), (1450, 745)], 0.7, 2.5)
+            alone = len(log)
+            b.hold_drag([(400, 745), (900, 85)], 0.7, 2.5, [(210, 540)])
+        self.assertEqual([e[1:] for e in log[-3:]],
+                         [(1, 0, 900, 85), (0, 0, 210, 540), (1, 0, 210, 540)])
+        del log[alone:]
         self.assertEqual(log[0], (0.0, 0, 0, 400, 745))
         self.assertGreaterEqual(log[1][0], 0.7)
         self.assertEqual(log[-1][1:], (1, 0, 1450, 745))

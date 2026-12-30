@@ -49,6 +49,11 @@ class Farm(unittest.TestCase):
         starts = {af.drag_path()[0] for _ in range(60)}
         self.assertEqual(starts, {(435, 722), (1450, 745)})
 
+    def test_leftover_taps_use_both_corners(self):
+        pts = af.leftover_taps()
+        self.assertEqual(len(pts), 8)
+        self.assertEqual(sum(x < 900 for x, _ in pts), 4)
+
     def test_side_points_alternate_sides(self):
         for _ in range(100):
             pts = af.side_points()

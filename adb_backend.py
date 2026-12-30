@@ -233,17 +233,24 @@ class AdbBackend:
         """
         size = self.size()
         with self._fingers() as sock:
-            for x, y, *wait in points:
-                sock.sendall(touch_message(ACTION_DOWN, 0, x, y, size))
-                try:
-                    time.sleep(random.uniform(*press))
-                finally:
-                    sock.sendall(touch_message(ACTION_UP, 0, x, y, size))
-                time.sleep(wait[0] if wait else random.uniform(*gap))
+            self._tap_all(sock, points, size, press, gap)
             time.sleep(0.1)              # let the last events arrive
 
-    def hold_drag(self, path, hold, duration):
-        """Hold one finger until troops start dropping, then drag it along."""
+    @staticmethod
+    def _tap_all(sock, points, size, press=(0.02, 0.035), gap=(0.025, 0.06)):
+        for x, y, *wait in points:
+            sock.sendall(touch_message(ACTION_DOWN, 0, x, y, size))
+            try:
+                time.sleep(random.uniform(*press))
+            finally:
+                sock.sendall(touch_message(ACTION_UP, 0, x, y, size))
+            time.sleep(wait[0] if wait else random.uniform(*gap))
+
+    def hold_drag(self, path, hold, duration, then=()):
+        """Hold one finger until troops start dropping, then drag it along.
+
+        `then` are quick taps to do right after lifting the finger.
+        """
         size = self.size()
         p = np.array(path, float)
         dist = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))])
@@ -263,6 +270,9 @@ class AdbBackend:
                 time.sleep(0.3)          # drop what is left at the end
             finally:
                 sock.sendall(touch_message(ACTION_UP, 0, x, y, size))
+            if len(then):
+                time.sleep(random.uniform(0.08, 0.15))
+                self._tap_all(sock, then, size)
             time.sleep(0.1)              # let the last events arrive
 
     @contextmanager
