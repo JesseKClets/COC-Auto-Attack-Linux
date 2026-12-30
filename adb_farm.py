@@ -22,7 +22,7 @@ THRESHOLD = 0.80
 
 # name -> usual top-left corner. Order matters: popups cover other buttons.
 BUTTONS = {
-    "okay":       (1100, 668),
+    "okay":       (1096, 666),
     "dismiss":    (880, 895),
     "continue":   (870, 900),
     "continue_chest": (870, 930),
@@ -39,13 +39,17 @@ TROOP_CARD = (213, 960)
 HERO_CARDS = [(376, 960), (520, 960), (665, 960)]
 # Grass around the base when zoomed out, clear of buttons and the troop bar.
 RING = [(900, 85), (1100, 195), (1300, 310), (1500, 425), (1700, 550),
-        (1590, 650), (1450, 745), (400, 745), (270, 660), (180, 540),
+        (1590, 650), (1450, 745), (435, 722), (305, 632), (210, 540),
         (340, 420), (520, 300), (700, 195)]
+CORNERS = [(1700, 550), (210, 540)]
 JITTER = 18
 TAP_DELAY = (0.03, 0.20)
+DRAG_CHANCE = 0.5        # otherwise fast taps on both sides
+HOLD_TIME = (0.6, 0.8)   # until troops start dropping
+DRAG_TIME = (1.9, 2.2)   # once around the base
 MAX_PASSES = 5
 CARD_SATURATION = 80
-ABILITY_GAP = (0.3, 1.8)
+ABILITY_GAP = (0.1, 0.8)
 SPELL_CARD = (830, 960)
 SPELL_COUNT = 11
 BASE_CENTER = (905, 470)
@@ -144,6 +148,28 @@ def ring_points(count=26):
     return [p for lap in range(laps) for p in pts[lap::laps]]
 
 
+def drag_path():
+    """Once around the base, from the left or from the right bottom."""
+    path = _along_ring(np.linspace(0, 1, 14))
+    # The hold only works on open grass, so no jitter at the ends.
+    path[0], path[-1] = RING[7], RING[6]
+    return path if random.random() < 0.5 else path[::-1]
+
+
+def side_points(per_side=13):
+    """Points going down (or up) both sides at once: left, right, left, ..."""
+    # Along the ring, 0 is the left bottom, 1 the right bottom, and the top
+    # is in between.
+    path = np.roll(np.array(RING, float), -7, axis=0)
+    dist = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(path, axis=0).T))])
+    top = dist[6] / dist[-1]             # RING[0] is the 7th point of the path
+    steps = [(i + random.random()) / per_side for i in range(per_side)]
+    left = _along_ring([top * (1 - s) for s in steps])
+    right = _along_ring([top + (1 - top) * s for s in steps])
+    pts = [p for pair in zip(left, right) for p in pair]
+    return pts[::-1] if random.random() < 0.3 else pts
+
+
 def hero_points():
     """Two neighbouring points on a random side."""
     at = random.uniform(0.08, 0.86)
@@ -190,10 +216,31 @@ def deploy(device):
     time.sleep(0.5)
 
     print("Spamming troops around the base...")
+    try:
+        device.tap(*TROOP_CARD)
+        time.sleep(random.uniform(0.1, 0.3))
+        if random.random() < DRAG_CHANCE:
+            print("  hold and drag")
+            device.hold_drag(drag_path(), random.uniform(*HOLD_TIME),
+                             random.uniform(*DRAG_TIME))
+        else:
+            print("  fast taps on both sides")
+            device.quick_taps(side_points())
+    except AdbError as e:
+        print(f"  ! deploying failed, trying again: {e}")
+
     for n in range(1, MAX_PASSES + 1):
         if not card_active(device.capture(), TROOP_CARD):
             break
-        print(f"  pass {n}")
+        print(f"  troops left, tapping (pass {n})")
+        try:
+            if n == 1:                   # the drag may have moved the map
+                device.pinch_zoom_out(times=1)
+            device.tap(*TROOP_CARD)
+            device.quick_taps(side_points())
+            continue
+        except AdbError as e:
+            print(f"  ! fast taps failed, using slow ones: {e}")
         device.tap(*TROOP_CARD)
         # Every other point first, so one pass already covers all sides.
         pts = ring_points()
@@ -204,26 +251,45 @@ def deploy(device):
     frame = device.capture()
     heroes = [c for c in HERO_CARDS if card_active(frame, c)]
     print(f"Deploying {len(heroes)} heroes...")
-    spots = hero_points()                # together, so the Warden helps them
-    for card in heroes:
-        device.tap(*card)
-        time.sleep(random.uniform(0.2, 0.7))
-        device.tap_sequence(spots, (0.1, 0.3))
-
     if heroes:
         print("Using hero abilities...")
-        for card in random.sample(heroes, len(heroes)):
-            time.sleep(random.uniform(*ABILITY_GAP))
-            device.tap(*card)
+    print("Dropping spells across the base...")
+    device.quick_taps(finish_taps(heroes, card_active(frame, SPELL_CARD)))
 
-    for n in range(3):
+    # A hero whose spots were in the red zone is still in the bar. The far
+    # left and right corners are nearly always open. If the hero did deploy,
+    # this only uses the ability.
+    for corner in random.sample(CORNERS, len(CORNERS)):
+        frame = device.capture()
+        missing = [c for c in heroes if card_active(frame, c)]
+        if not missing:
+            break
+        print(f"  {len(missing)} hero(es) left, trying a corner")
+        device.quick_taps([t for card in missing for t in (
+            (*card, 0.25), (*corner, 0.4), (*card, 0.2))])
+
+    for _ in range(2):                   # in case some spells are left
         if not card_active(device.capture(), SPELL_CARD):
             break
-        if n == 0:
-            print("Dropping spells across the base...")
-        device.tap(*SPELL_CARD)
-        time.sleep(random.uniform(0.2, 0.5))
-        device.tap_sequence(spell_points(), (0.05, 0.30))
+        print("  spells left, trying again")
+        device.quick_taps(finish_taps([], True))
+
+
+def finish_taps(heroes, spells):
+    """Heroes, their abilities, then spells, as taps with pauses."""
+    wait = random.uniform
+    taps = []
+    spots = hero_points()                # together, so the Warden helps them
+    for card in heroes:
+        taps.append((*card, wait(0.12, 0.25)))
+        taps += [(x, y, wait(0.08, 0.18)) for x, y in spots]
+    for card in random.sample(heroes, len(heroes)):
+        taps[-1] = (*taps[-1][:2], wait(*ABILITY_GAP))
+        taps.append((*card, 0.1))
+    if spells:
+        taps.append((*SPELL_CARD, wait(0.12, 0.25)))
+        taps += [(x, y, wait(0.05, 0.12)) for x, y in spell_points()]
+    return taps
 
 
 def _give_up(frame, message):
@@ -300,7 +366,12 @@ def play(device, auto_deploy=True):
             if fought and green_button(frame):
                 center = (960, 930)
             elif fought and reward_room(frame):
-                center = (960, 620)
+                device.tap(960 + random.randint(-60, 60),
+                           620 + random.randint(-40, 40))
+                time.sleep(random.uniform(0.15, 0.4))
+                if now - since <= STUCK_TIMEOUT:
+                    continue
+                _give_up(frame, "The reward screen does not close.")
             elif now - since > STUCK_TIMEOUT:
                 _give_up(frame, "Don't recognise this screen.")
 

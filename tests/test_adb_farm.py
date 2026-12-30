@@ -45,6 +45,20 @@ class Farm(unittest.TestCase):
                 self.assertTrue(150 < x < 1720 and 60 < y < 770)
                 self.assertFalse(x > 1580 and y > 690)      # Next button
 
+    def test_drag_starts_on_open_grass(self):
+        starts = {af.drag_path()[0] for _ in range(60)}
+        self.assertEqual(starts, {(435, 722), (1450, 745)})
+
+    def test_side_points_alternate_sides(self):
+        for _ in range(100):
+            pts = af.side_points()
+            self.assertEqual(len(pts), 26)
+            for a, b in zip(pts[::2], pts[1::2]):
+                self.assertLess(min(a[0], b[0]), 930)
+                self.assertGreater(max(a[0], b[0]), 870)
+            for x, y in pts:
+                self.assertTrue(150 < x < 1720 and 60 < y < 770)
+
     def test_heroes_land_together_on_the_ring(self):
         for _ in range(50):
             (x1, y1), (x2, y2) = af.hero_points()
@@ -57,6 +71,60 @@ class Farm(unittest.TestCase):
             self.assertEqual(len(pts), 11)
             for x, y in pts:
                 self.assertTrue(470 < x < 1340 and 195 < y < 745)
+
+    def test_finish_order(self):
+        for _ in range(30):
+            taps = af.finish_taps(af.HERO_CARDS, True)
+            at = [t[:2] for t in taps]
+            self.assertEqual(at[0:9:3], af.HERO_CARDS)
+            self.assertEqual(sorted(at[9:12]), af.HERO_CARDS)
+            self.assertEqual(at[12], af.SPELL_CARD)
+            self.assertEqual(len(at), 24)
+            self.assertLess(sum(t[2] for t in taps), 7)
+        self.assertEqual(af.finish_taps([], False), [])
+
+    def _deploy_with_stuck_hero(self, opens_at):
+        """Run deploy() with the first hero refused until `opens_at` is tapped."""
+        state = {"troops": True, "stuck": True, "others": True, "spells": True}
+        corners = []
+
+        def active(_frame, card):
+            if card == af.TROOP_CARD:
+                return state["troops"]
+            if card == af.SPELL_CARD:
+                return state["spells"]
+            return state["stuck"] if card == af.HERO_CARDS[0] else state["others"]
+
+        def quick_taps(points):
+            at = [tuple(p[:2]) for p in points]
+            if af.SPELL_CARD in at:
+                state["others"] = state["spells"] = False
+            for corner in af.CORNERS:
+                if corner in at:
+                    corners.append(corner)
+                    self.assertEqual(at, [af.HERO_CARDS[0], corner, af.HERO_CARDS[0]])
+                    if corner == opens_at:
+                        state["stuck"] = False
+            state["troops"] = False
+
+        device = mock.Mock()
+        device.quick_taps.side_effect = quick_taps
+        with mock.patch.object(af, "card_active", side_effect=active), \
+                mock.patch.object(af, "DRAG_CHANCE", 0), \
+                mock.patch.object(af.time, "sleep"), mock.patch("builtins.print"):
+            af.deploy(device)
+        return corners, state
+
+    def test_refused_hero_goes_to_a_corner(self):
+        for corner in af.CORNERS:
+            for _ in range(10):
+                tried, state = self._deploy_with_stuck_hero(corner)
+                self.assertEqual(tried[-1], corner)
+                self.assertFalse(state["stuck"])
+
+    def test_refused_hero_does_not_loop_forever(self):
+        tried, _ = self._deploy_with_stuck_hero(None)
+        self.assertEqual(sorted(tried), sorted(af.CORNERS))
 
     def test_loot_needs_two_equal_readings(self):
         a = {"gold": 100, "elixir": 50, "dark_elixir": 1}

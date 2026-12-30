@@ -4,6 +4,7 @@ import struct
 import sys
 import threading
 import unittest
+from contextlib import contextmanager
 from unittest import mock
 
 import numpy as np
@@ -100,6 +101,44 @@ class Backend(unittest.TestCase):
         self.assertEqual([(m[1], m[2]) for m in msgs[:2]], [(0, 0), (0, 1)])
         self.assertEqual([(m[1], m[2]) for m in msgs[-2:]], [(1, 1), (1, 0)])
         self.assertGreater(msgs[1][3] - msgs[0][3], msgs[-2][3] - msgs[-1][3])
+
+    def test_quick_taps_use_one_finger_at_a_time(self):
+        b = ab.AdbBackend("abc")
+        b._size = (1920, 1080)
+        sock = mock.Mock()
+
+        @contextmanager
+        def fingers():
+            yield sock
+        b._fingers = fingers
+        with mock.patch.object(ab.time, "sleep"):
+            b.quick_taps([(840, 118), (960, 120)])
+        m = [struct.unpack(">BBqiiHHHII", c.args[0])[1:5]
+             for c in sock.sendall.call_args_list]
+        self.assertEqual(m, [(0, 0, 840, 118), (1, 0, 840, 118),
+                             (0, 0, 960, 120), (1, 0, 960, 120)])
+
+    def test_hold_drag_waits_before_moving(self):
+        b = ab.AdbBackend("abc")
+        b._size = (1920, 1080)
+        log, clock = [], [0.0]
+        sock = mock.Mock()
+        sock.sendall.side_effect = lambda m: log.append(
+            (clock[0],) + struct.unpack(">BBqiiHHHII", m)[1:5])
+
+        @contextmanager
+        def fingers():
+            yield sock
+        b._fingers = fingers
+        with mock.patch.object(ab.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(ab.time, "sleep",
+                                  side_effect=lambda t: clock.__setitem__(0, clock[0] + t)):
+            b.hold_drag([(400, 745), (900, 85), (1450, 745)], 0.7, 2.5)
+        self.assertEqual(log[0], (0.0, 0, 0, 400, 745))
+        self.assertGreaterEqual(log[1][0], 0.7)
+        self.assertEqual(log[-1][1:], (1, 0, 1450, 745))
+        self.assertTrue(all(e[1] == 2 and e[2] == 0 for e in log[1:-1]))
+        self.assertTrue(3.4 < log[-1][0] < 3.7)
 
     def test_pinch_over_socket_retries_until_ready(self):
         srv = socket.create_server(("127.0.0.1", 0))

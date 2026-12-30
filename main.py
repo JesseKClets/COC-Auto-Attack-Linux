@@ -423,6 +423,10 @@ def read_resources(regions, verbose=True):
     if win is None:
         return None
 
+    if BACKEND_NAME == "adb":
+        import loot_reader
+        return loot_reader.read_village(_adb.capture())
+
     rect = get_region(win)
     img = capture(rect)
 

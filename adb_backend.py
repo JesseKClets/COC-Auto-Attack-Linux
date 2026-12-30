@@ -14,6 +14,7 @@ import socket
 import struct
 import subprocess
 import time
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -211,12 +212,60 @@ class AdbBackend:
                 for x, y in points[i:i + TAP_CHUNK]), timeout=30)
 
     def pinch_zoom_out(self, times=2):
+        with self._fingers() as sock:
+            for _ in range(times):
+                self._pinch(sock)
+                time.sleep(0.3)
+
+    def quick_taps(self, points, press=(0.02, 0.035), gap=(0.025, 0.06)):
+        """Fast taps, strictly one finger at a time.
+
+        Two fingers down at once make the game zoom instead of deploying.
+        A point is (x, y), or (x, y, seconds to wait after it).
+        """
+        size = self.size()
+        with self._fingers() as sock:
+            for x, y, *wait in points:
+                sock.sendall(touch_message(ACTION_DOWN, 0, x, y, size))
+                try:
+                    time.sleep(random.uniform(*press))
+                finally:
+                    sock.sendall(touch_message(ACTION_UP, 0, x, y, size))
+                time.sleep(wait[0] if wait else random.uniform(*gap))
+            time.sleep(0.1)              # let the last events arrive
+
+    def hold_drag(self, path, hold, duration):
+        """Hold one finger until troops start dropping, then drag it along."""
+        size = self.size()
+        p = np.array(path, float)
+        dist = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))])
+        x, y = p[0]
+        with self._fingers() as sock:
+            sock.sendall(touch_message(ACTION_DOWN, 0, x, y, size))
+            try:
+                time.sleep(hold)         # moving too early scrolls the map
+                start = time.monotonic()
+                done = 0.0
+                while done < 1:
+                    done = min(1.0, (time.monotonic() - start) / duration)
+                    x = np.interp(done * dist[-1], dist, p[:, 0])
+                    y = np.interp(done * dist[-1], dist, p[:, 1])
+                    sock.sendall(touch_message(ACTION_MOVE, 0, x, y, size))
+                    time.sleep(0.016)
+                time.sleep(0.3)          # drop what is left at the end
+            finally:
+                sock.sendall(touch_message(ACTION_UP, 0, x, y, size))
+            time.sleep(0.1)              # let the last events arrive
+
+    @contextmanager
+    def _fingers(self):
+        """Control connection to scrcpy's server, for multi-touch."""
         if not self._connected:
             self.connect()
         server = os.environ.get("SCRCPY_SERVER_PATH") or next(
             (p for p in SCRCPY_SERVER_PATHS if os.path.exists(p)), None)
         if not server or not shutil.which("scrcpy"):
-            raise AdbError("Zooming out needs scrcpy (Arch/CachyOS: "
+            raise AdbError("Multi-touch needs scrcpy (Arch/CachyOS: "
                            "sudo pacman -S scrcpy).")
         # The device rejects a server that differs from this version, so
         # SCRCPY_SERVER_PATH must come from the installed scrcpy release.
@@ -244,11 +293,9 @@ class AdbBackend:
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL)
             sock = self._open_control(port, proc)
-            for _ in range(times):
-                self._pinch(sock)
-                time.sleep(0.3)
+            yield sock
         except OSError as e:
-            raise AdbError(f"Pinch zoom failed: {e}") from None
+            raise AdbError(f"Multi-touch failed: {e}") from None
         finally:
             if sock:
                 sock.close()
