@@ -185,6 +185,10 @@ uv pip install -r requirements.txt
 .venv/bin/python main.py
 ```
 
+| Attacking | Upgrading walls when a storage is full |
+|---|---|
+| ![Troops, heroes and spells deployed around a base](docs/linux-attack.jpg) | ![Walls selected in the upgrade menu](docs/linux-walls.jpg) |
+
 - Set the Android screen to **1920 x 1080 landscape**. Deploy points and OCR regions are pixel positions for that size.
 - **Army:** the card bar must hold, from left to right, one troop card, your heroes (up to three) and one spell card with up to 11 spells. It was tested with a mixed Barbarian/Archer card, three heroes and 11 Earthquakes. Another layout needs other card positions in `adb_farm.py`.
 - One connected device is picked automatically. With several, use `--serial <id>` (see `adb devices`).
